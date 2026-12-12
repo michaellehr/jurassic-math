@@ -374,7 +374,7 @@ async function connect(u){
   user=u;uid=u?.uid||null;const topLogin=$('jm-top-login'),topEmail=$('jm-top-email'),topLogout=$('jm-top-logout');topLogin.hidden=!!u;topEmail.textContent=u?.email||'';topEmail.hidden=!u;topLogout.hidden=!u;topLogout.onclick=safeLogout;signedInReady=false;guest=false;pendingConflict=false;changedElsewhere=false;pending=null;
   if(!u){
     setStatus('👤 Guest · saved on this device');
-    gateView('Jurassic Math login','Use the same email address and password as Word Quest. No new account is needed.',[['Play as guest (device only)','guest','quiet'],['Reset password','reset','quiet']],true);
+    guest=true;closeGate();
     return;
   }
   if(!u.emailVerified){
@@ -491,7 +491,7 @@ $('jm-cloud-account').onclick=()=>{
     gateView('Your Word Quest account',`${user.email||'Signed in'} · Jurassic Math cloud save ${pending?'has pending changes':'is connected'}.`,[['Return to game','close'],['Check cloud for updates','retry','quiet'],['Download device backup','download','quiet'],['Download cloud snapshot','download-cloud','quiet'],['Log out of both games','logout','quiet']]);
   }else if(uid&&pendingConflict){gateView('Resolve cloud save conflict','No progress has been automatically overwritten.',[['Download device backup','download','quiet'],['Use cloud progress','cloud'],['Replace cloud with this device','force-device','quiet']]);}
   else if(auth.currentUser&&!guest)connect(auth.currentUser);
-  else gateView('Jurassic Math login','Log in with the same Word Quest account.',[['Play as guest','guest','quiet'],['Reset password','reset','quiet']],true);
+  else gateView('Jurassic Math login','Log in with the same Word Quest account.',[['Continue as guest','guest','quiet'],['Reset password','reset','quiet']],true);
 };
 $('jm-cloud-buttons').addEventListener('click',e=>{if(e.target.closest('button[data-act="close"]'))closeGate()});
 window.addEventListener('jurassic-save',()=>{if(signedInReady&&!guest)savePending();});
