@@ -348,9 +348,30 @@ function watchRemote(){
     }catch(e){setStatus('⚠️ Cloud update could not be read');}
   },()=>setStatus('⚠️ Cloud updates unavailable; check Firestore access'));
 }
+let loggingOut=false;
+function clearActiveGame(){for(const k of [...saveKeys,'jurassicSnapshot','jurassicAtomicV1','jurassicOwner','jurassicCloudActiveUser'])localStorage.removeItem(k);finishRestore();}
+async function safeLogout(){
+ if(loggingOut)return;loggingOut=true;
+ gateView('Saving before logout','Please wait while your Jurassic Math progress is saved.');
+ try{
+  if(!uid||!signedInReady||guest||pendingConflict||changedElsewhere||!navigator.onLine)throw Error('Connect and resolve any cloud save issues before logging out.');
+  const id=uid;clearTimeout(flushTimer);
+  for(let i=0;flushing&&i<100;i++)await new Promise(r=>setTimeout(r,100));
+  if(flushing||uid!==id)throw Error('Save is still busy. Try again.');
+  savePending();clearTimeout(flushTimer);
+  if(!pending)throw Error('Unable to prepare the save.');
+  await flush();clearTimeout(flushTimer);
+  if(pending||pendingConflict||uid!==id)throw Error('Cloud save was not confirmed. Your progress is still on this device.');
+  signedInReady=false;stopSnapshot?.();clearActiveGame();
+  await signOut(auth);location.reload();
+ }catch(e){gateView('Logout not completed',e.message||'Unable to save.',[['Retry logout','logout'],['Return to game','close'],['Download device backup','download','quiet'],['Check cloud connection','retry','quiet']]);}
+ finally{loggingOut=false;}
+}
 async function connect(u){
+  if(loggingOut&&!u)return;
+  const previous=localStorage.getItem('jurassicCloudActiveUser');if(previous&&previous!==u?.uid){try{const snapshot=readDevice();localStorage.setItem('jurassic-account-backup-'+previous,JSON.stringify(snapshot));clearActiveGame();location.reload();return;}catch(e){gateView('Account switch blocked','Could not safely isolate the previous account. Free device storage and retry.',[['Download device backup','download','quiet'],['Retry connection','retry']]);return;}}
   const generation=++connectSequence;stopSnapshot?.();stopSnapshot=null;clearTimeout(flushTimer);
-  user=u;uid=u?.uid||null;const topLogin=$('jm-top-login'),topEmail=$('jm-top-email'),topLogout=$('jm-top-logout');topLogin.hidden=!!u;topEmail.textContent=u?.email||'';topEmail.hidden=!u;topLogout.hidden=!u;topLogout.onclick=async()=>{if(pending&&!confirm('Unsynced progress may not be uploaded. Log out anyway?'))return;await signOut(auth)};signedInReady=false;guest=false;pendingConflict=false;changedElsewhere=false;pending=null;
+  user=u;uid=u?.uid||null;const topLogin=$('jm-top-login'),topEmail=$('jm-top-email'),topLogout=$('jm-top-logout');topLogin.hidden=!!u;topEmail.textContent=u?.email||'';topEmail.hidden=!u;topLogout.hidden=!u;topLogout.onclick=safeLogout;signedInReady=false;guest=false;pendingConflict=false;changedElsewhere=false;pending=null;
   if(!u){
     setStatus('👤 Guest · saved on this device');
     gateView('Jurassic Math login','Use the same email address and password as Word Quest. No new account is needed.',[['Play as guest (device only)','guest','quiet'],['Reset password','reset','quiet']],true);
@@ -459,7 +480,7 @@ $('jm-cloud-buttons').addEventListener('click',async e=>{
     else if(action==='import')await importDevice(false);
     else if(action==='force-device')await importDevice(true);
     else if(action==='conflict')gateView('Choose which save to keep','Using cloud progress replaces this device’s unsynced progress. Replacing the cloud discards the other device’s changes. Export a device backup first.', [['Download device backup','download','quiet'],['Use cloud progress','cloud'],['Replace cloud with this device','force-device','quiet']]);
-    else if(action==='logout'){if(pending&&!confirm('Unsynced game progress may not be uploaded. Log out anyway?'))return;await signOut(auth);}
+    else if(action==='logout')await safeLogout();
     else if(action==='check-verify'){await auth.currentUser?.reload();if(auth.currentUser?.emailVerified)connect(auth.currentUser);else setError('Email is not verified yet. Open the verification link and try again.');}
     else if(action==='resend-verify'){await sendEmailVerification(auth.currentUser);setError('Verification email sent. Check your inbox.');}
     else if(action==='reset'){const email=$('jm-email').value.trim();if(!email){setError('Enter your email address first.');return;}await sendPasswordResetEmail(auth,email);setError('If an account exists, a password-reset email has been sent.');}
