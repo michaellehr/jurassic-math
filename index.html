@@ -246,7 +246,7 @@ function validSnapshot(s){
 }
 function canonical(v){if(Array.isArray(v))return v.map(canonical);if(v&&typeof v==='object')return Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])]));return v;}
 function sameSave(a,b){return JSON.stringify(canonical(Object.fromEntries(saveKeys.map(k=>[k,a?.[k]??null]))))===JSON.stringify(canonical(Object.fromEntries(saveKeys.map(k=>[k,b?.[k]??null]))));}
-function guardedReload(key){const marker='jurassic-restore-attempt';let prior;try{prior=JSON.parse(sessionStorage.getItem(marker)||'null')}catch{}if(prior?.key===key)throw Error('Automatic restore stopped to prevent a reload loop. Play locally or retry after reopening the tab.');sessionStorage.setItem(marker,JSON.stringify({key}));}
+const restoreMarker='jurassic-restore-v2';function restored(key){try{return JSON.parse(sessionStorage.getItem(restoreMarker)||'null')?.key===key}catch{return false}}function guardedReload(key){if(restored(key))throw Error('Restore already attempted. Your saves remain protected.');sessionStorage.setItem(restoreMarker,JSON.stringify({key}));}function finishRestore(){sessionStorage.removeItem(restoreMarker);sessionStorage.removeItem('jurassic-restore-attempt');}
 function switchDevice(snapshot,revision){guardedReload(uid+':cloud:'+revision);
   if(!validSnapshot(snapshot))throw Error('This cloud save is not valid. No device data was replaced.');
   const next={};for(const k of saveKeys)next[k]=Object.prototype.hasOwnProperty.call(snapshot,k)?snapshot[k]:null;
@@ -378,7 +378,7 @@ async function connect(u){
         pendingConflict=true;setStatus('⚠️ Cloud conflict — choose which save to keep');
         gateView('Cloud save conflict','This device has unsynced progress, and another device has saved a different version. Neither version has been deleted.',[['Download device backup','download','quiet'],['Use cloud progress','cloud'],['Replace cloud with this device','force-device','quiet']]);return;
       }
-      if(!sameSave(device,pending.snapshot)){restorePendingDevice(pending.snapshot);return;}
+      if(!sameSave(device,pending.snapshot)&&!restored(uid+':pending:'+pending.id)){restorePendingDevice(pending.snapshot);return;}finishRestore();
       signedInReady=true;localStorage.setItem('jurassicCloudActiveUser',uid);watchRemote();closeGate();scheduleFlush(250);return;
     }
     if(!remoteSnapshot){
@@ -386,14 +386,14 @@ async function connect(u){
         gateView('Import existing game progress?','No Jurassic Math cloud save exists for this Word Quest account. You have game progress on this device. Would you like to upload it?', [['Import this device progress','import'],['Start a new cloud game','start-new','quiet'],['Download a backup first','download','quiet']]);
         return;
       }
-      signedInReady=true;localStorage.setItem('jurassicCloudActiveUser',uid);localStorage.setItem(localKey('rev'),'0');setStatus('✅ Signed in · new cloud game');closeGate();watchRemote();return;
+      finishRestore();signedInReady=true;localStorage.setItem('jurassicCloudActiveUser',uid);localStorage.setItem(localKey('rev'),'0');setStatus('✅ Signed in · new cloud game');closeGate();watchRemote();return;
     }
     if(activeUser!==uid&&meaningful(device)){
       gateView('Choose your Jurassic Math save','This device has progress that is not linked to this account. The account also has a cloud save. Download a backup before replacing either copy.',[['Load account cloud progress','cloud'],['Download this device backup','download','quiet'],['Replace account cloud save','force-device','quiet']]);return;
     }
-    if(!sameSave(device,remoteSnapshot)){
+    if(!sameSave(device,remoteSnapshot)&&!restored(uid+':cloud:'+remoteRevision)){
       switchDevice(remoteSnapshot,remoteRevision);return;
-    }
+    }finishRestore();
     signedInReady=true;localStorage.setItem(localKey('rev'),String(remoteRevision));localStorage.setItem('jurassicCloudActiveUser',uid);setStatus('✅ Cloud progress saved');closeGate();watchRemote();
   }catch(e){
     if(generation!==connectSequence)return;
