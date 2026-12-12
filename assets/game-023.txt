@@ -1,0 +1,256 @@
+t.createElement('button');b.type='button';b.textContent=label;b.dataset.act=act;if(kind)b.dataset.kind=kind;buttons.appendChild(b);}
+  gate.hidden=false;setError('');
+  if(login) $('jm-email').focus();
+}
+function closeGate(){gate.hidden=true;setError('');}
+function readDevice(){
+  let base={};try{const v=JSON.parse(localStorage.getItem('jurassicSnapshot')||'null');if(v&&typeof v==='object'&&!Array.isArray(v))base=v;}catch{}
+  for(const k of saveKeys)if(!Object.prototype.hasOwnProperty.call(base,k)){
+    try{const value=JSON.parse(localStorage.getItem(k)||'null');if(value!==null)base[k]=value;}catch{}
+  }
+  return base;
+}
+function meaningful(s){
+  if(!s||typeof s!=='object')return false;
+  const p=s.jurassicUltimateProfile||{};
+  return !!((s.jurassicUltimateHistory||[]).length||p.eggs||p.amber||p.gold||(p.unlocked||[]).length||(p.wildOwned||[]).length||s.jurassicUltimateSession);
+}
+function validSnapshot(s){
+  if(!s||typeof s!=='object'||Array.isArray(s))return false;
+  if(Object.keys(s).some(k=>!saveKeys.includes(k)))return false;
+  if(s.jurassicUltimateHistory!==undefined&&!Array.isArray(s.jurassicUltimateHistory))return false;
+  if(s.jurassicUltimateProfile!==undefined&&(!s.jurassicUltimateProfile||typeof s.jurassicUltimateProfile!=='object'))return false;
+  return true;
+}
+function switchDevice(snapshot,revision){
+  if(!validSnapshot(snapshot))throw Error('This cloud save is not valid. No device data was replaced.');
+  const next={};for(const k of saveKeys)next[k]=Object.hasOwn(snapshot,k)?snapshot[k]:null;
+  localStorage.setItem('jurassicSnapshot',JSON.stringify(next));
+  localStorage.setItem('jurassicCloudActiveUser',uid);
+  localStorage.setItem(localKey('rev'),String(revision));
+  localStorage.removeItem(localKey('pending'));
+  // The local game's owner token must not block a reload in the same tab.
+  localStorage.removeItem('jurassicOwner');
+  location.reload();
+}
+function restorePendingDevice(snapshot){
+  if(!validSnapshot(snapshot))throw Error('Saved device progress is invalid.');
+  const next={};for(const k of saveKeys)next[k]=Object.hasOwn(snapshot,k)?snapshot[k]:null;
+  localStorage.setItem('jurassicSnapshot',JSON.stringify(next));
+  // Deliberately retain jurassic-cloud-pending for upload after reload.
+  localStorage.removeItem('jurassicOwner');
+  location.reload();
+}
+function savePending(){
+  if(!uid||!signedInReady||guest||pendingConflict)return;
+  const snapshot=readDevice();if(!validSnapshot(snapshot))return;
+  pending={id:crypto.randomUUID(),base:remoteRevision,snapshot};
+  try{localStorage.setItem(localKey('pending'),JSON.stringify(pending));}catch{setStatus('⚠️ Device storage full — export a backup');return;}
+  setStatus('☁️ Saved on this device · syncing…');
+  scheduleFlush(snapshot.jurassicUltimateSession===null?300:20000);
+}
+function scheduleFlush(delay=10000){clearTimeout(flushTimer);if(navigator.onLine)flushTimer=setTimeout(flush,delay);}
+async function encode(snapshot){
+  const raw=JSON.stringify(snapshot);
+  if('CompressionStream' in window&&'DecompressionStream' in window){
+    const zipped=new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+    let binary='';for(let i=0;i<zipped.length;i+=32768)binary+=String.fromCharCode(...zipped.subarray(i,i+32768));
+    const data=btoa(binary);
+    if(data.length>650000)throw Error('Cloud save is getting too large. Export a game backup and reduce mission history.');
+    return {format:'gzip-base64',data};
+  }
+  if(raw.length>650000)throw Error('This browser cannot compress a large cloud save. Export a backup.');
+  return {format:'json',data:raw};
+}
+async function decode(payload){
+  if(!payload||typeof payload.data!=='string'||payload.data.length>850000)throw Error('Invalid cloud save format.');
+  let raw;
+  if(payload.format==='gzip-base64'){
+    if(!('DecompressionStream' in window))throw Error('This browser cannot decompress the cloud save.');
+    const bin=atob(payload.data),data=Uint8Array.from(bin,ch=>ch.charCodeAt(0));
+    raw=await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  }else if(payload.format==='json')raw=payload.data;
+  else throw Error('Unknown cloud save format.');
+  if(raw.length>8000000)throw Error('Cloud save exceeds the safety limit.');
+  const result=JSON.parse(raw);
+  if(!validSnapshot(result))throw Error('Cloud save data is invalid.');
+  return result;
+}
+const refFor = id => doc(db,'jurassicSaves',id);
+async function flush(){
+  if(!uid||guest||!signedInReady||pendingConflict||!pending||flushing||!navigator.onLine)return;
+  flushing=true;
+  const task=pending, currentUid=uid;
+  try{
+    const payload=await encode(task.snapshot);
+    const result=await runTransaction(db,async transaction=>{
+      const ref=refFor(currentUid),snap=await transaction.get(ref),current=snap.data()||{};
+      const revision=Number.isInteger(current.revision)?current.revision:0;
+      if(current.lastWriteId===task.id)return revision;
+      if(revision!==task.base)throw Error('CLOUD_CONFLICT');
+      transaction.set(ref,{revision:revision+1,lastWriteId:task.id,payload,updatedAt:serverTimestamp()});
+      return revision+1;
+    });
+    if(uid!==currentUid)return;
+    remoteRevision=result;
+    localStorage.setItem(localKey('rev'),String(result));
+    if(pending?.id===task.id){pending=null;localStorage.removeItem(localKey('pending'));setStatus('✅ Cloud progress saved');}
+    else if(pending){pending.base=result;localStorage.setItem(localKey('pending'),JSON.stringify(pending));scheduleFlush(500);}
+  }catch(e){
+    if(uid===currentUid){
+      if(e.message==='CLOUD_CONFLICT'){
+        pendingConflict=true;
+        setStatus('⚠️ Cloud save conflict — action needed');
+        gateView('Two versions of your progress','Another device saved game progress before this device could sync. No saves have been overwritten.',[
+          ['Download this device backup','download','quiet'],['Use cloud progress','cloud'],['Review conflict options','conflict','quiet']]);
+      }else setStatus('⚠️ Cloud sync pending — '+(e.code==='permission-denied'?'Firestore permission denied':'will retry when available'));
+    }
+  }finally{flushing=false;if(uid===currentUid&&pending&&!pendingConflict&&navigator.onLine)scheduleFlush(20000);}
+}
+function watchRemote(){
+  stopSnapshot?.();if(!uid)return;
+  const id=uid;
+  stopSnapshot=onSnapshot(refFor(id),async snap=>{
+    if(id!==uid||!signedInReady||guest||!snap.exists()||snap.metadata.fromCache)return;
+    const d=snap.data()||{},r=d.revision||0;
+    if(r<=remoteRevision || (pending && d.lastWriteId===pending.id))return;
+    try{
+      const updated=await decode(d.payload);
+      if(id!==uid)return;
+      remoteDocument=d;remoteSnapshot=updated;
+      if(pending){pendingConflict=true;setStatus('⚠️ Another device updated the save');}
+      else {changedElsewhere=true;setStatus('☁️ New progress on another device · open Account to load');}
+    }catch(e){setStatus('⚠️ Cloud update could not be read');}
+  },()=>setStatus('⚠️ Cloud updates unavailable; check Firestore access'));
+}
+async function connect(u){
+  const generation=++connectSequence;stopSnapshot?.();stopSnapshot=null;clearTimeout(flushTimer);
+  user=u;uid=u?.uid||null;signedInReady=false;guest=false;pendingConflict=false;changedElsewhere=false;pending=null;
+  if(!u){
+    setStatus('👤 Guest · saved on this device');
+    gateView('Jurassic Math login','Use the same email address and password as Word Quest. No new account is needed.',[['Play as guest (device only)','guest','quiet'],['Reset password','reset','quiet']],true);
+    return;
+  }
+  if(!u.emailVerified){
+    setStatus('✉️ Verify your Word Quest account');
+    gateView('Verify your email','Your Word Quest account needs a verified email address before Jurassic Math can use cloud saves.',[['I have verified my email','check-verify'],['Resend verification email','resend-verify','quiet'],['Play as guest','guest','quiet'],['Log out','logout','quiet']]);
+    return;
+  }
+  setStatus('☁️ Connecting to Jurassic cloud save…');
+  gateView('Connecting your account','Checking existing cloud progress without changing your Word Quest game data.');
+  try{
+    await u.getIdToken(true);
+    const snap=await getDocFromServer(refFor(u.uid));if(generation!==connectSequence)return;
+    remoteDocument=snap.exists()?snap.data():null;
+    remoteRevision=remoteDocument?.revision||0;
+    remoteSnapshot=remoteDocument?.payload?await decode(remoteDocument.payload):null;
+    if(generation!==connectSequence)return;
+    const device=readDevice(),activeUser=localStorage.getItem('jurassicCloudActiveUser');
+    try{pending=JSON.parse(localStorage.getItem(localKey('pending'))||'null');}catch{pending=null;}
+    if(pending&&!validSnapshot(pending.snapshot))pending=null;
+    if(pending){
+      if(pending.base!==remoteRevision){
+        pendingConflict=true;setStatus('⚠️ Cloud conflict — choose which save to keep');
+        gateView('Cloud save conflict','This device has unsynced progress, and another device has saved a different version. Neither version has been deleted.',[['Download device backup','download','quiet'],['Use cloud progress','cloud'],['Replace cloud with this device','force-device','quiet']]);return;
+      }
+      if(JSON.stringify(device)!==JSON.stringify(pending.snapshot)){restorePendingDevice(pending.snapshot);return;}
+      signedInReady=true;localStorage.setItem('jurassicCloudActiveUser',uid);watchRemote();closeGate();scheduleFlush(250);return;
+    }
+    if(!remoteSnapshot){
+      if(meaningful(device)&&activeUser!==uid){
+        gateView('Import existing game progress?','No Jurassic Math cloud save exists for this Word Quest account. You have game progress on this device. Would you like to upload it?', [['Import this device progress','import'],['Start a new cloud game','start-new','quiet'],['Download a backup first','download','quiet']]);
+        return;
+      }
+      signedInReady=true;localStorage.setItem('jurassicCloudActiveUser',uid);localStorage.setItem(localKey('rev'),'0');setStatus('✅ Signed in · new cloud game');closeGate();watchRemote();return;
+    }
+    if(activeUser!==uid&&meaningful(device)){
+      gateView('Choose your Jurassic Math save','This device has progress that is not linked to this account. The account also has a cloud save. Download a backup before replacing either copy.',[['Load account cloud progress','cloud'],['Download this device backup','download','quiet'],['Replace account cloud save','force-device','quiet']]);return;
+    }
+    if(JSON.stringify(device)!==JSON.stringify(remoteSnapshot)){
+      switchDevice(remoteSnapshot,remoteRevision);return;
+    }
+    signedInReady=true;localStorage.setItem(localKey('rev'),String(remoteRevision));localStorage.setItem('jurassicCloudActiveUser',uid);setStatus('✅ Cloud progress saved');closeGate();watchRemote();
+  }catch(e){
+    if(generation!==connectSequence)return;
+    setStatus('⚠️ Cloud connection unavailable');
+    const extra=e.code==='permission-denied'?'Firestore needs a Jurassic Math security rule for jurassicSaves/{userId}.':e.message||String(e);
+    gateView('Cloud connection problem',`Could not access the Jurassic Math cloud save. Your Word Quest data has not changed. ${extra}`, [['Retry connection','retry'],['Play locally for now','guest','quiet'],['Download device backup','download','quiet']]);
+  }
+}
+function deviceBackup(){
+  const snapshot=readDevice(),blob=new Blob([JSON.stringify({history:snapshot.jurassicUltimateHistory||[],profile:snapshot.jurassicUltimateProfile||{},settings:snapshot.jurassicUltimateSettings||{},proficiency:snapshot.jurassicProficiency||{},lastMistakes:snapshot.jurassicMistakes||[],saved:snapshot.jurassicUltimateSession||null},null,2)],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='jurassic-device-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500);
+}
+async function importDevice(force=false){
+  if(!uid||!user?.emailVerified)return;
+  const snapshot=readDevice();if(!validSnapshot(snapshot))throw Error('Device progress is invalid.');
+  if(force&&!confirm('This will REPLACE the Jurassic Math cloud progress for this account. Word Quest progress will not change. Download a backup of your cloud save first if you need it. Continue?'))return;
+  gateView('Uploading game progress','Saving this device’s progress into your Jurassic Math account.');
+  const payload=await encode(snapshot),id=uid;
+  const rev=await runTransaction(db,async t=>{
+    const ref=refFor(id),snap=await t.get(ref),current=snap.data()||{},rev=current.revision||0;
+    if(!force&&snap.exists())throw Error('CLOUD_CONFLICT');
+    // Re-read revision inside the transaction to avoid overwriting a simultaneous save.
+    t.set(ref,{revision:rev+1,lastWriteId:crypto.randomUUID(),payload,updatedAt:serverTimestamp()});return rev+1;
+  });
+  if(uid!==id)return;
+  remoteRevision=rev;remoteSnapshot=snapshot;signedInReady=true;pending=null;
+  localStorage.setItem('jurassicCloudActiveUser',uid);
+  localStorage.setItem(localKey('rev'),String(rev));localStorage.removeItem(localKey('pending'));
+  setStatus('✅ Game progress uploaded');closeGate();watchRemote();
+}
+async function useCloud(){
+  if(!uid)return;
+  gateView('Loading cloud progress','Downloading the latest Jurassic Math save.');
+  try{
+    const snap=await getDocFromServer(refFor(uid));
+    if(!snap.exists())throw Error('Cloud save was not found.');
+    const d=snap.data(),snapshot=await decode(d.payload);
+    pending=null;pendingConflict=false;remoteRevision=d.revision;remoteSnapshot=snapshot;
+    switchDevice(snapshot,d.revision);
+  }catch(e){gateView('Cloud download failed',e.message,[['Retry','cloud'],['Download device backup','download','quiet']]);}
+}
+$('jm-cloud-form').onsubmit=async event=>{
+  event.preventDefault();const b=$('jm-login');b.disabled=true;b.textContent='Signing in…';
+  try{
+    const email=$('jm-email').value.trim(),password=$('jm-password').value;
+    await setPersistence(auth,$('jm-remember').checked?browserLocalPersistence:browserSessionPersistence);
+    await signInWithEmailAndPassword(auth,email,password);
+    $('jm-password').value='';
+  }catch(e){
+    const message={'auth/invalid-credential':'The email or password is incorrect. Use your Word Quest credentials.','auth/invalid-email':'Enter a valid email address.','auth/network-request-failed':'The network is unavailable.','auth/too-many-requests':'Too many attempts. Try again later.'}[e.code]||'Could not log in. Try again or reset your password.';
+    setError(message);
+  }finally{b.disabled=false;b.textContent='Log in with Word Quest credentials';}
+};
+$('jm-cloud-buttons').addEventListener('click',async e=>{
+  const action=e.target.closest('button[data-act]')?.dataset.act;if(!action)return;
+  try{
+    if(action==='guest'){guest=true;signedInReady=false;closeGate();setStatus('👤 Device-only mode · cloud sync off');}
+    else if(action==='retry')connect(auth.currentUser);
+    else if(action==='cloud')await useCloud();
+    else if(action==='download')deviceBackup();
+    else if(action==='download-cloud'){if(!remoteSnapshot){setError('No downloaded cloud save is available.');return;}const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(remoteSnapshot,null,2)],{type:'application/json'}));a.download='jurassic-cloud-snapshot.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500);}
+    else if(action==='start-new'){if(meaningful(readDevice())&&!confirm('Start with a new cloud game? Existing progress on this device will be replaced. Download a backup first.'))return;switchDevice({},0);}
+    else if(action==='import')await importDevice(false);
+    else if(action==='force-device')await importDevice(true);
+    else if(action==='conflict')gateView('Choose which save to keep','Using cloud progress replaces this device’s unsynced progress. Replacing the cloud discards the other device’s changes. Export a device backup first.', [['Download device backup','download','quiet'],['Use cloud progress','cloud'],['Replace cloud with this device','force-device','quiet']]);
+    else if(action==='logout'){if(pending&&!confirm('Unsynced game progress may not be uploaded. Log out anyway?'))return;await signOut(auth);}
+    else if(action==='check-verify'){await auth.currentUser?.reload();if(auth.currentUser?.emailVerified)connect(auth.currentUser);else setError('Email is not verified yet. Open the verification link and try again.');}
+    else if(action==='resend-verify'){await sendEmailVerification(auth.currentUser);setError('Verification email sent. Check your inbox.');}
+    else if(action==='reset'){const email=$('jm-email').value.trim();if(!email){setError('Enter your email address first.');return;}await sendPasswordResetEmail(auth,email);setError('If an account exists, a password-reset email has been sent.');}
+  }catch(ex){setError(ex.message==='CLOUD_CONFLICT'?'Another device created a cloud save. Use the cloud version or review the conflict.':ex.code==='permission-denied'?'Firestore has not yet been configured for Jurassic Math cloud saves.':ex.message||'Unable to complete this action.');}
+});
+$('jm-cloud-account').onclick=()=>{
+  if(uid&&user&&signedInReady){
+    gateView('Your Word Quest account',`${user.email||'Signed in'} · Jurassic Math cloud save ${pending?'has pending changes':'is connected'}.`,[['Return to game','close'],['Check cloud for updates','retry','quiet'],['Download device backup','download','quiet'],['Download cloud snapshot','download-cloud','quiet'],['Log out of both games','logout','quiet']]);
+  }else if(uid&&pendingConflict){gateView('Resolve cloud save conflict','No progress has been automatically overwritten.',[['Download device backup','download','quiet'],['Use cloud progress','cloud'],['Replace cloud with this device','force-device','quiet']]);}
+  else if(auth.currentUser&&!guest)connect(auth.currentUser);
+  else gateView('Jurassic Math login','Log in with the same Word Quest account.',[['Play as guest','guest','quiet'],['Reset password','reset','quiet']],true);
+};
+$('jm-cloud-buttons').addEventListener('click',e=>{if(e.target.closest('button[data-act="close"]'))closeGate()});
+window.addEventListener('jurassic-save',()=>{if(signedInReady&&!guest)savePending();});
+window.addEventListener('online',()=>{if(pending&&!pendingConflict)scheduleFlush(200);else if(!signedInReady&&!guest&&auth.currentUser)connect(auth.currentUser);});
+window.addEventListener('pagehide',()=>{if(pending)try{localStorage.setItem(localKey('pending'),JSON.stringify(pending));}catch{}});
+onAuthStateChanged(auth,connect);
+
+</script></html>
