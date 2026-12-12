@@ -1,4 +1,4 @@
-t.createElement('button');b.type='button';b.textContent=label;b.dataset.act=act;if(kind)b.dataset.kind=kind;buttons.appendChild(b);}
+l,act,kind] of actions){const b=document.createElement('button');b.type='button';b.textContent=label;b.dataset.act=act;if(kind)b.dataset.kind=kind;buttons.appendChild(b);}
   gate.hidden=false;setError('');
   if(login) $('jm-email').focus();
 }
