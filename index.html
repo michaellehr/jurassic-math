@@ -147,7 +147,7 @@ $('extraDashboard').addEventListener('click',e=>{let b=e.target.closest('[data-b
 // Jurassic Math cloud save bridge — shares Word Quest's Firebase project and credentials.
 // No Firebase admin credentials belong in this file; web API keys are public identifiers.
 import {initializeApp, getApps, getApp} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
-import {getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, setPersistence, browserLocalPersistence, browserSessionPersistence, sendPasswordResetEmail, sendEmailVerification} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
+import {getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, setPersistence, browserLocalPersistence, browserSessionPersistence, sendPasswordResetEmail, sendEmailVerification} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
 import {getFirestore, doc, getDocFromServer, onSnapshot, runTransaction, serverTimestamp} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 
 const config = {
@@ -178,6 +178,7 @@ gate.innerHTML = `<section class="jm-cloud-card">
   <form id="jm-cloud-form" hidden>
     <label>Email address <input type="email" id="jm-email" autocomplete="username" required></label>
     <label>Password <input type="password" id="jm-password" autocomplete="current-password" required></label>
+    <div id="jm-register-fields" hidden><label>Confirm password <input type="password" id="jm-confirm" autocomplete="new-password"></label><label><input type="checkbox" id="jm-adult"> I am a parent or adult creating this account.</label><small>Use at least 8 characters.</small></div>
     <label class="jm-remember"><input type="checkbox" id="jm-remember" checked> Stay signed in</label>
     <button type="submit" id="jm-login">Log in with Word Quest credentials</button>
   </form>
@@ -215,7 +216,9 @@ const clean = value => JSON.parse(JSON.stringify(value));
 const localKey = name => `jurassic-cloud-${name}-${uid}`;
 const setStatus = value => { $('jm-cloud-label').textContent = value; };
 const setError = msg => { $('jm-cloud-error').textContent = msg || ''; };
+let registerMode=false;
 function gateView(title,message,actions=[],login=false){
+  registerMode=login==='register';$('jm-register-fields').hidden=!registerMode;$('jm-confirm').required=registerMode;$('jm-adult').required=registerMode;$('jm-confirm').value='';$('jm-adult').checked=false;$('jm-password').autocomplete=registerMode?'new-password':'current-password';$('jm-login').textContent=registerMode?'Create account':'Log in with Word Quest credentials';
   $('jm-cloud-title').textContent=title;
   $('jm-cloud-message').textContent=message;
   $('jm-cloud-form').hidden=!login;
@@ -461,17 +464,19 @@ $('jm-cloud-form').onsubmit=async event=>{
   try{
     const email=$('jm-email').value.trim(),password=$('jm-password').value;
     await setPersistence(auth,$('jm-remember').checked?browserLocalPersistence:browserSessionPersistence);
-    await signInWithEmailAndPassword(auth,email,password);
+    if(registerMode){if(!$('jm-adult').checked)throw Error('A parent or adult must create the account.');if(password.length<8||password!==$('jm-confirm').value)throw Error('Use at least 8 characters and matching passwords.');const credential=await createUserWithEmailAndPassword(auth,email,password);await sendEmailVerification(credential.user);setError('Verification email sent. Check your inbox and spam folder.');}else await signInWithEmailAndPassword(auth,email,password);
     $('jm-password').value='';
   }catch(e){
-    const message={'auth/invalid-credential':'The email or password is incorrect. Use your Word Quest credentials.','auth/invalid-email':'Enter a valid email address.','auth/network-request-failed':'The network is unavailable.','auth/too-many-requests':'Too many attempts. Try again later.'}[e.code]||'Could not log in. Try again or reset your password.';
+    const message={'auth/invalid-credential':'The email or password is incorrect. Use your Word Quest credentials.','auth/invalid-email':'Enter a valid email address.','auth/network-request-failed':'The network is unavailable.','auth/too-many-requests':'Too many attempts. Try again later.'}[e.code]||({'auth/email-already-in-use':'This email already has an account. Log in instead.','auth/weak-password':'Choose a stronger password.'}[e.code])||e.message||'Could not complete the request.';
     setError(message);
-  }finally{b.disabled=false;b.textContent='Log in with Word Quest credentials';}
+  }finally{b.disabled=false;b.textContent=registerMode?'Create account':'Log in with Word Quest credentials';}
 };
 $('jm-cloud-buttons').addEventListener('click',async e=>{
   const action=e.target.closest('button[data-act]')?.dataset.act;if(!action)return;
   try{
     if(action==='guest'){guest=true;signedInReady=false;closeGate();setStatus('👤 Device-only mode · cloud sync off');}
+    else if(action==='register'){ $('jm-password').value='';gateView('Create user','Create a parent account for both Jurassic Math and Word Quest.',[['Already have an account? Log in','login-form','quiet'],['Continue as guest','guest','quiet']],'register');}
+    else if(action==='login-form'){ $('jm-password').value='';gateView('Jurassic Math login','Log in with your shared account.',[['Create user','register'],['Continue as guest','guest','quiet'],['Reset password','reset','quiet']],true);}
     else if(action==='retry')connect(auth.currentUser);
     else if(action==='cloud')await useCloud();
     else if(action==='download')deviceBackup();
@@ -491,7 +496,7 @@ $('jm-cloud-account').onclick=()=>{
     gateView('Your Word Quest account',`${user.email||'Signed in'} · Jurassic Math cloud save ${pending?'has pending changes':'is connected'}.`,[['Return to game','close'],['Check cloud for updates','retry','quiet'],['Download device backup','download','quiet'],['Download cloud snapshot','download-cloud','quiet'],['Log out of both games','logout','quiet']]);
   }else if(uid&&pendingConflict){gateView('Resolve cloud save conflict','No progress has been automatically overwritten.',[['Download device backup','download','quiet'],['Use cloud progress','cloud'],['Replace cloud with this device','force-device','quiet']]);}
   else if(auth.currentUser&&!guest)connect(auth.currentUser);
-  else gateView('Jurassic Math login','Log in with the same Word Quest account.',[['Continue as guest','guest','quiet'],['Reset password','reset','quiet']],true);
+  else gateView('Jurassic Math login','Log in with the same Word Quest account.',[['Create user','register'],['Continue as guest','guest','quiet'],['Reset password','reset','quiet']],true);
 };
 $('jm-cloud-buttons').addEventListener('click',e=>{if(e.target.closest('button[data-act="close"]'))closeGate()});
 window.addEventListener('jurassic-save',()=>{if(signedInReady&&!guest)savePending();});
